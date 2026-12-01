@@ -1,0 +1,7 @@
+[alias]
+xtask = "run --quiet --package xtask --"
+
+# x86-64-v3 (AVX2, FMA, BMI): the title's own code needs these instructions anyway (port of
+# foxhound v0.8's build flags).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-cpu=x86-64-v3"]
