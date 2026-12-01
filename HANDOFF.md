@@ -251,3 +251,27 @@ cargo build --release --locked -p victory
 | — | 2026-11-29 | Claude Opus 5.5 | `383a333` + T7.3 | No game run: `cargo test --locked -p victory-hle --lib` (177 pass), `cargo test --locked -p victory-gpu --lib -- inplace:: watch::` (57 pass), diag and release builds | Tests | `VICTORY_SECTION_MB` ported, off in code; to be measured in the launcher (mandy: 16 MiB, mean 111.6 -> 94.4 ms) before it is turned on | Pending A/B |
 | 75 | 2026-11-29 | Claude Opus 5.5 | `102e384` + EVEX stores (`evex-stores`) | `cargo test --locked -p victory-gpu --lib -- titlewrite`; diag and release builds | Tests | 12/12; the EVEX forms of the game's `memcpy` (`vmovdqu8 [rcx+r9-60h], ymm1`) and eight more compared with the processor through a real write fault; not yet run in the game (expected: most of the 236,544 "not decoded" stores of the last diag run done beside the guards) | Yes |
 | 76 | 2026-11-29 | Claude Opus 5.5 | `102e384b` + T7.4 (branch `clwb-census`) | Tests and builds only: `cargo test --locked -p victory-loader --lib`, `cargo test --locked -p victory-gpu --lib -- census`, `cargo build --locked --profile diag -p victory --features diagnostics`, `cargo build --locked --release -p victory`; the Rust scanner run read-only over the game's `.text` | Reproduced | 8 `clwb` loops found and replaced, 3 `call rel32` look-alikes left; the game not run. Next: a diag run with `VICTORY_CLWB_SITES=1` and the census (calls and MB a frame per place, share in guarded blocks against the census's write faults by class) | Measure |
+---
+
+## 6. Sub-33 ms Optimization Roadmap (Series X / RTX 5080 + 9800X3D)
+
+Baseline (Runs 143–145 outdoors, Series X): **56.7 ms (17.6 fps)** — **48.7 ms** CPU submitting thread, **45.5 ms** GPU card (~12,000 commands/frame; 3,639 of 9,225 bounded indirect executions empty). Both walls must drop under 33 ms for 30+ FPS native without frame generation.
+
+| # | Fix | Target | Expected Gain (Outdoors) | Files / References |
+| :---: | :--- | :--- | :--- | :--- |
+| 1 | **Existing repo flags** (VICTORY_INDIRECT_MERGE=1, VICTORY_UPLOAD_QUEUE=1, VICTORY_SUBMIT_SPLIT=1, VICTORY_OFF_LINE=1) | CPU + GPU | **~3–8 ms** (+1–3 fps) | scripts/play-foxhound.ps1, crates/victory-gpu/src/host.rs, indirect/merge.rs, host/upq.rs |
+| 2 | **empty-ahead** — skip CPU-known empty ExecuteIndirect records and their prepare/ind/state calls | GPU | **~6–10 ms** | crates/victory-gpu/src/draw.rs (~lines 7044–7237) |
+| 3 | **Port Biskwit/VIctory-reloaded CPU stack** — VICTORY_WC_ON_CARD (d9bfeaee, 1409f8f1), VICTORY_PAGE_MAP_ASIDE (a4528a6, 8b99a1f5), sender Present (82c8c6e), lock-free card_take (4d3eae21) | CPU | **~10–16 ms** | crates/victory-gpu/src/shadow.rs, queue.rs, host.rs, watch.rs |
+| 4 | **GPU CountBuffer stream compaction** — compact non-empty indirect records in the clamp compute pass and issue 1 ExecuteIndirect(..., count_buf, 0) per pipeline group | GPU | **~8–14 ms** | crates/victory-gpu/src/indirect.rs, draw.rs |
+| 5 | **Real Async Compute Queue** — mask  x80 (PIXEL_SHADER_RESOURCE) to  x40 (NON_PIXEL_SHADER_RESOURCE) on compute lists and route holds & (STATE \| TWINS) == 0 to a COMPUTE queue | GPU | **~3–6 ms** | crates/victory-gpu/src/host/two_queues.rs, draw.rs, host.rs |
+| 6 | **Zero-copy / ReBAR memory paths** — D3D12_HEAP_TYPE_GPU_UPLOAD + MEM_WRITE_WATCH + AVX-512 diff for write-only buffers; ID3D12Device3::OpenExistingHeapFromAddress for cold/unpromoted windows | CPU | **~5–10 ms** | crates/victory-gpu/src/shadow.rs, watch.rs, host/send.rs |
+
+### Quick Baseline Command (Series X, No Rebuild)
+```powershell
+.\scripts\play-foxhound.ps1 -Fps 60 -More @{
+    VICTORY_INDIRECT_MERGE = '1'
+    VICTORY_UPLOAD_QUEUE   = '1'
+    VICTORY_SUBMIT_SPLIT   = '1'
+    VICTORY_OFF_LINE       = '1'
+}
+```
